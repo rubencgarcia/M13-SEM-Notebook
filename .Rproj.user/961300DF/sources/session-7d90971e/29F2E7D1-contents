@@ -1,0 +1,1097 @@
+---
+title: "Structural Equation Modeling in R: Study Note"
+author: "Ruben Garcia"
+format:
+  html:
+    toc: true
+    toc-title: "Contents"
+    toc-depth: 3
+    number-sections: true
+    smooth-scroll: true
+    embed-resources: true
+execute:
+  echo: true
+  warning: false
+  message: false
+editor: 
+  markdown: 
+    wrap: sentence
+---
+
+# Introduction
+
+## Purpose of the Assignment
+
+This study note documents my work through the UCLA seminar "Introduction to Structural Equation Modeling (SEM) in R with lavaan." I coded along in R, reproduced each model, and wrote explanations in my own words so that this document can serve as a future reference when I conduct or review structural equation models.
+
+## What Is Structural Equation Modeling?
+
+Structural equation modeling (SEM) is a linear-model framework that combines simultaneous regression equations with latent variables.
+SEM allows three kinds of relationships:
+
+- **Observed to observed** (regression and path analysis)
+- **Latent to observed** (confirmatory factor analysis, the measurement model)
+- **Latent to latent** (structural regression, the structural model)
+
+The core idea is that a researcher proposes a model, and the model is used to *reproduce the covariance matrix* of the observed variables.
+If the model-implied covariance matrix is close to the observed one, the model is considered consistent with the data.
+For this reason SEM is also called *covariance structure analysis*.
+
+## Relationship to Regression and CFA
+
+Simple regression, multiple regression, multivariate regression, path analysis, confirmatory factor analysis (CFA), and structural regression are all special cases of SEM.
+
+| Model | Variables | What it adds |
+|------------------------|------------------------|------------------------|
+| Simple / multiple regression | Observed | One outcome, one or more predictors |
+| Multivariate regression | Observed | Several outcomes modeled simultaneously |
+| Path analysis | Observed | Outcomes can predict other outcomes |
+| CFA (measurement model) | Latent and observed | Factors explain indicators |
+| Structural regression | Latent and observed | Factors predict other factors |
+
+CFA is the measurement half of SEM.
+Structural regression attaches a structural (regression) model to those measurement models.
+
+# Data and Software
+
+## Required Packages
+
+```{r}
+#| label: load-packages
+
+# lavaan is the SEM package used throughout this note
+library(lavaan)
+```
+
+## Importing the Data
+
+The data are the `worland5.csv` file provided by UCLA.
+It contains nine observed variables for 500 students.
+
+```{r}
+#| label: import-data
+
+# Step 1: store the web address of the data file
+data_url <- "https://stats.idre.ucla.edu/wp-content/uploads/2021/02/worland5.csv"
+
+# Step 2: read the CSV file into a data frame called dat
+dat <- read.csv(data_url)
+```
+
+The variables are:
+
+| Variable | Meaning                        | Proposed latent construct |
+|----------|--------------------------------|---------------------------|
+| motiv    | Motivation                     | Adjustment                |
+| harm     | Harmony                        | Adjustment                |
+| stabi    | Stability                      | Adjustment                |
+| ppsych   | (Negative) Parental Psychology | Risk                      |
+| ses      | Socioeconomic Status           | Risk                      |
+| verbal   | Verbal IQ                      | Risk                      |
+| read     | Reading                        | Achievement               |
+| arith    | Arithmetic                     | Achievement               |
+| spell    | Spelling                       | Achievement               |
+
+## Examining the Data
+
+```{r}
+#| label: examine-structure
+
+# Step 1: look at the structure (variable names, types, number of rows)
+str(dat)
+```
+
+```{r}
+#| label: examine-head
+
+# Step 2: display the first six observations
+head(dat)
+```
+
+```{r}
+#| label: examine-summary
+
+# Step 3: descriptive statistics for every variable
+summary(dat)
+```
+
+```{r}
+#| label: examine-mean-var
+
+# Step 4: check the mean and variance of one variable without using the $ operator
+# (the data were centered at 0 with a variance of 100)
+motiv_mean <- mean(dat[["motiv"]])
+motiv_var  <- var(dat[["motiv"]])
+
+motiv_mean
+motiv_var
+```
+
+```{r}
+#| label: sample-covariance
+
+# Step 5: sample variance-covariance matrix S
+S <- cov(dat)
+
+# Step 6: round for readability
+round(S, 1)
+```
+
+```{r}
+#| label: correlations
+
+# Step 7: correlation matrix
+cor_matrix <- cor(dat)
+
+# Step 8: round for readability
+round(cor_matrix, 2)
+```
+
+**Reading the covariance matrix.** The diagonal holds each variable's variance (all equal to 100 here), and the off-diagonal cells hold covariances.
+The matrix is symmetric, so the covariance of motiv with harm equals the covariance of harm with motiv.
+The covariance of motiv and ppsych is negative (about -25), so students with higher negative parental psychology tend to have lower motivation.
+Because all variances are 100, the covariances are numerically equal to correlation x 100.
+The reading, arithmetic, and spelling scores correlate strongly with each other (for example read and spell are about .87), which supports treating them as indicators of one Achievement factor.
+
+**Three different covariance matrices:**
+
+- **Σ (population covariance matrix):** the true, unknown covariance matrix among the variables in the population. We never observe it.
+- **S (sample covariance matrix):** the estimate of Σ computed from our 500 students, which is what `cov()` returns.
+- **Σ(θ) (model-implied covariance matrix):** the covariance matrix reproduced from the parameters θ (loadings, paths, variances) of the model we hypothesize. SEM estimates θ so that Σ(θ) is as close as possible to S. If the model reproduced the covariances perfectly, then Σ = Σ(θ).
+
+# SEM Concepts
+
+## Observed and Latent Variables
+
+An **observed variable** (also called a manifest variable, item, or indicator) exists in the data, for example `motiv`.
+A **latent variable** (or **factor**) is constructed from its indicators and is not in the data, for example `adjust`.
+An **indicator** is an observed variable that is used to measure a factor, such as `motiv`, `harm`, and `stabi` for Adjustment.
+
+## Exogenous and Endogenous Variables
+
+An **exogenous** variable is an independent variable that explains other variables in the model (no arrow points to it from another variable in the model).
+An **endogenous** variable is a dependent variable that has at least one path leading to it.
+In the structural model `achieve ~ adjust + risk`, `adjust` and `risk` are exogenous latent variables and `achieve` is an endogenous latent variable.
+
+An indicator is an x-side indicator if its factor is exogenous and a y-side indicator if its factor is endogenous.
+
+## Measurement and Structural Models
+
+- **Measurement model:** links observed indicators to latent factors, e.g., `achieve =~ read + arith + spell`.
+- **Structural model:** specifies regression paths among variables, e.g., `achieve ~ adjust + risk`.
+- **Loading:** the path from a factor to one of its indicators.
+- **Regression path:** a path from an exogenous to an endogenous variable (or between endogenous variables).
+- **Residual:** the part of an endogenous variable not explained by its predictors (its unexplained variance).
+- **Intercept:** the expected value of a variable when its predictors equal zero (a mean for exogenous variables).
+- **Covariance:** the shared variation of two variables, drawn as a two-headed arrow.
+
+## Path Diagrams
+
+Circles are latent variables, squares are observed variables, one-way arrows are paths, and two-way arrows are variances or covariances.
+The diagram below shows the structural regression model I will estimate later (Model 6A).
+
+```{dot}
+//| label: fig-diagram-6a
+//| fig-cap: "Structural regression model (Model 6A)"
+digraph sem6a {
+  rankdir=LR;
+  node [fontname="Helvetica", fontsize=11];
+  adjust [shape=ellipse, label="Adjustment"];
+  risk [shape=ellipse, label="Risk"];
+  achieve [shape=ellipse, label="Achievement"];
+  node [shape=box];
+  adjust -> motiv; adjust -> harm; adjust -> stabi;
+  risk -> verbal; risk -> ppsych; risk -> ses;
+  achieve -> read; achieve -> arith; achieve -> spell;
+  adjust -> achieve [color=blue, penwidth=2];
+  risk -> achieve [color=blue, penwidth=2];
+  adjust -> risk [dir=both, style=dashed, label="cov"];
+}
+```
+
+## Matrix Notation
+
+The seminar uses LISREL notation.
+The key matrices are:
+
+| Symbol | Meaning |
+|------------------------------------|------------------------------------|
+| Λ (lambda) | Loadings linking latent variables to indicators |
+| Γ (gamma) | Regression paths from **exogenous** to **endogenous** variables |
+| B (beta) | Regression paths **among endogenous** variables |
+| Φ (phi) | Variances/covariances of exogenous variables |
+| Ψ (psi) | Residual variances/covariances of endogenous variables |
+| Θ (theta) | Residual variances/covariances of indicators |
+| α, τ, ν | Intercepts |
+
+The general structural equation is $\eta = \alpha + \Gamma\xi + B\eta + \zeta$.
+In Γ and B, the row indicates the variable being predicted and the column indicates the predictor.
+Because a variable cannot predict itself, the diagonal of B is zero.
+If B = 0, no endogenous variable predicts another, which is multivariate regression.
+
+# lavaan Syntax
+
+| Operator | Meaning | Example | Path-diagram element |
+|------------------|------------------|------------------|------------------|
+| `~` | Regression / prediction | `read ~ motiv` | One-way arrow from predictor to outcome |
+| `=~` | Latent variable measured by indicators | `adjust =~ motiv + harm + stabi` | Arrows from circle to squares |
+| `~~` | Variance or covariance | `motiv ~~ harm` | Two-way arrow |
+| `~1` | Intercept or mean | `read ~ 1` | Arrow from the triangle (constant 1) |
+| `1*` | Fixes a parameter to 1 | `f =~ 1*q01` | Fixed loading (marker method) |
+| `NA*` | Frees a parameter | `f =~ NA*q01` | Overrides the default marker loading |
+| `a*` | Labels a parameter | `f =~ a*q01` | Named parameter for constraints and `:=` |
+
+## Regression
+
+`y ~ x` regresses the observed outcome on the observed predictor.
+Multiple predictors are joined with `+`.
+
+## Latent-Variable Definition
+
+`f =~ q + r + s` defines factor `f` as measured by indicators `q`, `r`, and `s`.
+By default lavaan fixes the first loading to 1 (the marker method).
+
+## Variances and Covariances
+
+`x ~~ x` is the variance of x.
+`x ~~ y` is the covariance of x and y.
+`x ~~ 0*y` fixes that covariance to zero.
+For endogenous variables, these are *residual* variances and covariances (shown with a leading dot in lavaan output).
+
+## Intercepts and Fixed Parameters
+
+`x ~ 1` estimates the intercept (or mean).
+Multiplying by a number, such as `1*` or `0*`, fixes a parameter; `NA*` frees it; a name such as `a*` labels it.
+
+# Regression and Path Analysis
+
+## Simple Regression
+
+**Model 1A: `read` predicted by `motiv`.** First with `lm()` (least squares):
+
+```{r}
+#| label: simple-lm
+
+# Step 1: fit the regression with lm()
+fit_lm <- lm(read ~ motiv, data = dat)
+
+# Step 2: view the results
+summary(fit_lm)
+```
+
+Now the same model in lavaan (maximum likelihood):
+
+```{r}
+#| label: simple-lavaan
+
+# Step 1: write the model syntax
+m1 <- '
+  # regression with an intercept
+  read ~ 1 + motiv
+
+  # variance of the exogenous predictor (optional, otherwise implied)
+  motiv ~~ motiv
+'
+
+# Step 2: estimate the model with sem()
+fit_lavaan <- sem(m1, data = dat)
+
+# Step 3: view the results
+summary(fit_lavaan)
+```
+
+**Comparison.**
+
+- **Regression coefficient:** both give about 0.530. A one-unit increase in motivation predicts a 0.53-point increase in reading.
+- **Intercept:** about 0 in both, because the variables were centered at zero.
+- **Residual variance:** lavaan reports about 71.77 for `.read`. `lm()` reports a residual standard error of 8.488, whose square is about 72.05.
+- **Variance of the predictor:** lavaan estimates the variance of `motiv` (about 99.8), which `lm()` treats as fixed and does not estimate.
+
+**Least squares versus maximum likelihood.** The coefficients are identical, but the residual variance differs.
+Least squares divides the residual sum of squares by n - k (degrees of freedom), whereas maximum likelihood divides by n.
+Converting: ML variance = (n - k)/n x least-squares variance.
+I can verify this in R:
+
+```{r}
+#| label: ml-vs-ls
+
+# Step 1: sample size used by lm()
+n_obs <- nobs(fit_lm)
+
+# Step 2: least-squares residual variance (sigma squared)
+ls_resid_var <- sigma(fit_lm)^2
+
+# Step 3: number of coefficients (intercept + slope)
+k_coef <- 2
+
+# Step 4: convert to the maximum-likelihood residual variance
+ml_resid_var <- ((n_obs - k_coef) / n_obs) * ls_resid_var
+
+# Step 5: compare with the lavaan estimate of the residual variance
+ls_resid_var
+ml_resid_var
+
+# Step 6: lavaan parameter table (the .read variance row should match ml_resid_var)
+parameterEstimates(fit_lavaan)
+```
+
+**Why zero degrees of freedom?** The model has 3 known values (variances of `read` and `motiv` plus their covariance) and, ignoring means, 3 free parameters (the slope, the variance of `motiv`, and the residual variance of `read`).
+Known values minus free parameters equals 0, so the model is saturated (just-identified).
+Regression models are always saturated.
+(Counting means and intercepts adds equal numbers of known values and parameters, so the df stays 0; lavaan reports 5 free parameters because it also counts the two intercepts.)
+
+## Multiple Regression
+
+**Model 2: `read` predicted by `ppsych` and `motiv`.**
+
+```{r}
+#| label: multiple-regression
+
+# Step 1: write the model syntax
+m2 <- '
+  # regression
+  read ~ 1 + ppsych + motiv
+
+  # covariance of the two exogenous predictors
+  ppsych ~~ motiv
+'
+
+# Step 2: estimate the model
+fit2 <- sem(m2, data = dat)
+
+# Step 3: view the results
+summary(fit2)
+```
+
+- **Endogenous variable:** `read`. **Exogenous variables:** `ppsych`, `motiv`.
+- **Regression paths:** `read ~ ppsych` (about -0.275) and `read ~ motiv` (about 0.461).
+- **Covariance path:** `ppsych ~~ motiv` (about -24.95).
+- **Residual variance:** `.read`, about 64.7.
+- **Free parameters:** 9 (with intercepts and variances); **df = 0** (saturated).
+
+Even without writing `ppsych ~~ motiv`, lavaan estimates it by default for exogenous variables, so df stays 0.
+
+## Multivariate Regression
+
+Multivariate regression models several outcomes at once.
+In lavaan the residuals of endogenous variables are correlated by default.
+
+**Model 3A: default residual covariance.**
+
+```{r}
+#| label: multivariate-3a
+
+# Step 1: write the model syntax
+m3a <- '
+  read ~ 1 + ppsych + motiv
+  arith ~ 1 + motiv
+'
+
+# Step 2: estimate the model
+fit3a <- sem(m3a, data = dat)
+
+# Step 3: view the results
+summary(fit3a)
+```
+
+Model 3A has 8 free parameters and df = 1 (over-identified) because `arith ~ ppsych` is fixed at zero.
+The residual covariance of `.read` and `.arith` (about 39.2) is estimated by default.
+
+**Comparing with separate `lm()` models.**
+
+```{r}
+#| label: multivariate-lm
+
+# Step 1: read on ppsych and motiv
+fit3b <- lm(read ~ ppsych + motiv, data = dat)
+
+# Step 2: arith on motiv
+fit3c <- lm(arith ~ motiv, data = dat)
+
+# Step 3: view both
+summary(fit3b)
+summary(fit3c)
+```
+
+The `read ~ ppsych` coefficient is -0.216 in Model 3A but -0.275 in `lm()`.
+The reason is the default residual covariance in lavaan.
+
+**Model 3D: residual covariance removed.**
+
+```{r}
+#| label: multivariate-3d
+
+# Step 1: write the model syntax, fixing the residual covariance to 0
+m3d <- '
+  read ~ 1 + ppsych + motiv
+  arith ~ 1 + motiv
+  read ~~ 0*arith
+'
+
+# Step 2: estimate the model
+fit3d <- sem(m3d, data = dat)
+
+# Step 3: view the results
+summary(fit3d)
+```
+
+With the covariance fixed to zero, the coefficients (-0.275 and 0.461 for `read`; 0.600 for `arith`) match `lm()`.
+The model now has 7 free parameters and df = 2.
+The residual variances still differ slightly from `lm()` because of ML versus least squares.
+The variance listed for `.arith` is a *residual* variance, not the total variance of arithmetic.
+
+**Why the coefficients changed:** `ppsych` was left out of the `arith` equation, so its effect on `arith` ends up in the residual of `arith`.
+When residuals are allowed to covary, that omitted link is absorbed into the residual covariance and changes the `read ~ ppsych` estimate.
+`motiv` predicts both outcomes, so its coefficients do not change.
+
+**Model 3E: fully saturated multivariate regression.**
+
+```{r}
+#| label: multivariate-3e
+
+# Step 1: write the model syntax (all paths from exogenous to endogenous variables)
+m3e <- '
+  read ~ 1 + ppsych + motiv
+  arith ~ 1 + ppsych + motiv
+'
+
+# Step 2: estimate the model
+fit3e <- sem(m3e, data = dat)
+
+# Step 3: view the results
+summary(fit3e)
+```
+
+Adding `arith ~ ppsych` uses the last remaining degree of freedom, so df = 0 and the model is saturated.
+Now the coefficients equal the separate `lm()` results (-0.275 and 0.461 for `read`).
+
+### Degrees of freedom
+
+With p observed variables, the number of known values (unique variances and covariances) is p(p + 1)/2.
+For four variables (`read`, `arith`, `ppsych`, `motiv`) this is 10.
+
+```{r}
+#| label: known-values
+
+# Step 1: sample covariance matrix of the four variables
+four_vars <- c("read", "arith", "ppsych", "motiv")
+S_four <- cov(dat[, four_vars])
+
+# Step 2: display it
+round(S_four, 1)
+
+# Step 3: number of known values
+p <- 4
+known_values <- p * (p + 1) / 2
+known_values
+```
+
+Degrees of freedom = known values - free parameters.
+Model 3A has 10 - 9 = 1...
+counting the fixed path: the model has 10 unique parameters, one of which (`arith ~ ppsych`) is fixed at 0, leaving 9 free parameters and df = 1.
+Model 3D has 10 - 8 = 2 (two parameters fixed: the path and the residual covariance), and Model 3E has 10 - 10 = 0.
+
+**Multiple regression vs. multivariate regression vs. SEM.** Multiple regression has one outcome and several predictors.
+Multivariate regression has several outcomes (it does not require several predictors).
+SEM is the general framework that contains both, plus latent variables and paths among outcomes.
+
+## Path Analysis
+
+**Model 4A:** `ppsych` and `motiv` predict `read`; `motiv` and `read` predict `arith`.
+
+```{r}
+#| label: path-analysis-4a
+
+# Step 1: write the model syntax
+m4a <- '
+  read ~ 1 + ppsych + motiv
+  arith ~ 1 + motiv + read
+'
+
+# Step 2: estimate the model
+fit4a <- sem(m4a, data = dat)
+
+# Step 3: view the results
+summary(fit4a)
+```
+
+```{r}
+#| label: path-diagram-4a
+#| echo: false
+#| fig-cap: "Path model 4A"
+```
+
+```{dot}
+//| label: fig-diagram-4a
+//| fig-cap: "Path analysis model 4A (observed variables only)"
+digraph pa4a {
+  rankdir=LR;
+  node [shape=box, fontname="Helvetica", fontsize=11];
+  ppsych -> read; motiv -> read; motiv -> arith; read -> arith;
+  ppsych -> motiv [dir=both, style=dashed, label="cov"];
+}
+```
+
+**Meaning of each arrow.**
+
+- `ppsych -> read` (about -0.275): higher negative parental psychology predicts lower reading, holding motivation constant.
+- `motiv -> read` (about 0.461): higher motivation predicts higher reading.
+- `motiv -> arith` (about 0.296): motivation predicts arithmetic over and above reading.
+- `read -> arith` (about 0.573): reading predicts arithmetic. This is the new path that makes it path analysis rather than multivariate regression, and it creates an *indirect* link from `motiv` and `ppsych` to `arith` through `read`.
+- The dashed arrow is the covariance between exogenous variables.
+
+Path analysis extends regression by allowing multiple paths, multiple endogenous variables, covariances among exogenous variables, and indirect relationships.
+Unlike Model 3A, lavaan does not estimate the residual covariance of `.read` and `.arith` by default here because `read` already predicts `arith`.
+Model 4A has 8 free parameters and df = 1.
+
+# Model-Fit Statistics
+
+## Chi-Square
+
+```{r}
+#| label: fit-4a
+
+# Step 1: request fit measures
+summary(fit4a, fit.measures = TRUE)
+```
+
+```{r}
+#| label: fit-4a-extract
+
+# Step 2: pull out the key fit statistics (no $ operator needed)
+fit_names <- c("chisq", "df", "pvalue", "baseline.chisq", "baseline.df",
+               "cfi", "tli", "rmsea", "srmr")
+fit_values_4a <- fitMeasures(fit4a, fit_names)
+
+# Step 3: round for readability
+round(fit_values_4a, 3)
+```
+
+```{r}
+#| label: chisq-pvalue
+
+# Step 4: recreate the p-value of the model chi-square (chi-square 4.870, df = 1)
+pchisq(q = 4.870, df = 1, lower.tail = FALSE)
+```
+
+The null hypothesis in SEM is that the model-implied covariance matrix equals the population covariance matrix (Σ = Σ(θ)).
+Rejecting it is *bad* for the model.
+For Model 4A, chi-square = 4.870 with df = 1 and p = .027, so the exact-fit test rejects the model.
+But chi-square is sensitive to sample size (n = 500 here), so it must be supplemented with other indices.
+The chi-square is only meaningful when df \> 0.
+
+## CFI and TLI
+
+The CFI and TLI are *incremental* fit indices.
+They compare the user model to the **baseline model** (a worst-case model with no covariances, only variances).
+
+```{r}
+#| label: baseline-model
+
+# Step 1: baseline model, estimating only variances
+m4c <- '
+  read ~~ read
+  ppsych ~~ ppsych
+  motiv ~~ motiv
+  arith ~~ arith
+'
+
+# Step 2: estimate the model
+fit4c <- sem(m4c, data = dat)
+
+# Step 3: view the result (its chi-square should equal the baseline chi-square of the earlier models)
+summary(fit4c, fit.measures = TRUE)
+```
+
+```{r}
+#| label: manual-cfi-tli
+
+# Step 1: chi-square and df for the user model
+chisq_user <- fitMeasures(fit4a, "chisq")
+df_user    <- fitMeasures(fit4a, "df")
+
+# Step 2: chi-square and df for the baseline model
+chisq_base <- fitMeasures(fit4a, "baseline.chisq")
+df_base    <- fitMeasures(fit4a, "baseline.df")
+
+# Step 3: noncentrality (chi-square minus df, floored at zero)
+delta_user <- max(chisq_user - df_user, 0)
+delta_base <- max(chisq_base - df_base, 0)
+
+# Step 4: CFI = 1 - (user noncentrality / baseline noncentrality)
+cfi_manual <- 1 - (delta_user / delta_base)
+
+# Step 5: TLI uses the relative (normed) chi-square
+tli_manual <- ((chisq_base / df_base) - (chisq_user / df_user)) /
+              ((chisq_base / df_base) - 1)
+
+# Step 6: compare with lavaan
+cfi_manual
+tli_manual
+fitMeasures(fit4a, c("cfi", "tli"))
+```
+
+For Model 4A, CFI = .994 and TLI = .971, both above the common .90 to .95 guidelines.
+A perfect fit gives 1.
+When CFI is below 1, it is always greater than or equal to TLI.
+
+## RMSEA
+
+RMSEA is an *absolute* fit index based on the noncentrality parameter: RMSEA = sqrt(max(chi-square - df, 0) / (df x (n - 1))).
+
+```{r}
+#| label: manual-rmsea
+
+# Step 1: sample size
+n_4a <- nobs(fit4a)
+
+# Step 2: RMSEA by hand
+rmsea_manual <- sqrt(max(chisq_user - df_user, 0) / (df_user * (n_4a - 1)))
+
+# Step 3: compare with lavaan (with its 90 percent confidence interval)
+rmsea_manual
+fitMeasures(fit4a, c("rmsea", "rmsea.ci.lower", "rmsea.ci.upper", "rmsea.pvalue"))
+```
+
+RMSEA = .088 with a 90% CI of .024 to .172.
+Under Kline's guidelines this is a reasonable-but-not-close approximate fit, and the interval is wide because df is only 1.
+The CFI/TLI look good, the RMSEA is borderline, and the SRMR is very small (.015).
+Taken together, Model 4A is a reasonable model even though the exact-fit chi-square test rejects it.
+
+## Saturated and Over-Identified Models
+
+| Type | Condition | df | Meaning |
+|------------------|------------------|------------------|------------------|
+| Under-identified | known values \< free parameters | \< 0 | Cannot be estimated uniquely (bad) |
+| Just-identified / saturated | known values = free parameters | = 0 | Fits perfectly by construction; fit cannot be tested |
+| Over-identified | known values \> free parameters | \> 0 | Testable; fit can be evaluated (good) |
+
+# Modification Indices
+
+## Interpreting Modification Indices
+
+```{r}
+#| label: modindices-4a
+
+# Step 1: request modification indices, sorted from largest to smallest
+mi_4a <- modindices(fit4a, sort = TRUE)
+
+# Step 2: display them
+mi_4a
+```
+
+A **modification index (MI)** estimates how much the model chi-square would drop if one currently fixed parameter were freed.
+Each MI is a chi-square test with **1 degree of freedom**, because it tests a single parameter at a time.
+The **expected parameter change (EPC)** is the value the freed parameter is expected to take.
+In the seminar output, the largest MI (`motiv ~ arith`, 68.07) is larger than the model's own chi-square (4.870), which would give a negative chi-square.
+This makes no sense, so the suggestion should not be followed.
+The second row (`arith ~ ppsych`, MI = 4.847, EPC = 0.068) is theoretically sensible, since negative parental psychology could affect both reading and arithmetic.
+
+```{r}
+#| label: model-4b
+
+# Step 3: Model 4B adds arith ~ ppsych
+m4b <- '
+  read ~ 1 + ppsych + motiv
+  arith ~ 1 + motiv + read + ppsych
+'
+
+# Step 4: estimate the model
+fit4b <- sem(m4b, data = dat)
+
+# Step 5: view the results (df = 0, so the model is saturated)
+summary(fit4b, fit.measures = TRUE)
+
+# Step 6: check for remaining modification indices (none are expected)
+modindices(fit4b, sort = TRUE)
+```
+
+The new coefficient (0.068) matches the EPC, and the model is now saturated (df = 0), so no modification indices remain.
+The MI (4.847) approximates, but does not exactly equal, the actual chi-square drop (4.870).
+
+## Theoretical Justification
+
+A large MI does not automatically justify changing a model, because:
+
+- Modifications are data-driven, which inflates Type I error and capitalizes on chance in this particular sample.
+- Added paths or residual covariances can improve fit without reflecting any real mechanism, and the revised model may not replicate in a new sample (overfitting).
+- Some suggestions are nonsensical (negative chi-square, reversed causal direction, or residual covariances that are "easy fixes").
+- Many different saturated models can fit equally well, so improved fit does not mean the model is correct.
+
+Modification indices should be treated as **diagnostic information**, not instructions.
+A parameter should be added only when there is a theoretical reason, and any such change should be reported openly and ideally tested in a new sample.
+
+# Measurement Model
+
+## Model Specification
+
+```{r}
+#| label: measurement-model
+
+# Step 1: write the measurement model syntax (three correlated factors)
+measurement_model <- '
+  adjust  =~ motiv + harm + stabi
+  risk    =~ ppsych + ses + verbal
+  achieve =~ read + arith + spell
+'
+
+# Step 2: estimate the model with cfa()
+fit_measurement <- cfa(measurement_model, data = dat)
+
+# Step 3: view the results
+summary(fit_measurement, fit.measures = TRUE, standardized = TRUE)
+```
+
+- **Observed indicators:** motiv, harm, stabi, ppsych, ses, verbal, read, arith, spell.
+- **Latent factors:** adjust, risk, achieve.
+- **Marker method:** the first loading of each factor is fixed to 1 for identification.
+
+## Factor Loadings
+
+A **loading** is the regression of an indicator on its factor: the expected change in the indicator for a one-unit change in the factor.
+Standardized loadings (Std.all) can be read like correlations between the indicator and factor.
+In the UCLA output, loadings are mostly high (for example, read .94, spell .92, motiv .93), while the Risk indicators are more moderate (about .56 to .73).
+**Residual variances** are the part of each indicator not explained by its factor (measurement error plus unique variance); for example motiv has small residual variance (about 13%), while stabi has more (about 58%).
+The measurement model differs from the structural model because it only describes how indicators relate to factors, and the factors are simply allowed to covary rather than predict one another.
+
+## Model Fit
+
+```{r}
+#| label: measurement-fit
+
+# Step 1: extract fit statistics
+fit_measure_values <- fitMeasures(fit_measurement, fit_names)
+
+# Step 2: round for readability
+round(fit_measure_values, 3)
+```
+
+With chi-square about 149 (df = 24, p \< .001), CFI about .951, TLI about .927, RMSEA about .102, and SRMR about .041, the evidence is mixed.
+CFI and SRMR are acceptable, TLI is slightly under .95, and the RMSEA is above .08 (the chi-square is also significant, though the sample is large).
+The measurement model is *adequate but not excellent*; the RMSEA indicates some room for improvement.
+
+# Structural Regression Model
+
+## Model Specification
+
+**Model 6A:** Adjustment and Risk (exogenous latent) predict Achievement (endogenous latent).
+
+```{r}
+#| label: structural-model
+
+# Step 1: write the model syntax
+structural_model <- '
+  # Measurement model
+  adjust  =~ motiv + harm + stabi
+  risk    =~ ppsych + ses + verbal
+  achieve =~ read + arith + spell
+
+  # Structural model
+  achieve ~ adjust + risk
+'
+
+# Step 2: estimate the model
+fit_structural <- sem(structural_model, data = dat)
+
+# Step 3: view the results
+summary(fit_structural, fit.measures = TRUE, standardized = TRUE)
+```
+
+```{r}
+#| label: structural-fit
+
+# Step 4: extract fit statistics
+round(fitMeasures(fit_structural, fit_names), 3)
+```
+
+**Interpretation (using the UCLA results).**
+
+- **Factor loadings:** all are significant and mostly large (see the measurement section). Risk's `ppsych` loading is negative because that indicator is *negative* parental psychology.
+- **Adjustment to Achievement:** 0.375 (standardized .372). Holding Risk constant, higher adjustment predicts higher achievement.
+- **Risk to Achievement:** 0.724 (standardized .564). Because Risk is scaled by `verbal` (positive loading) and `ses` (positive), a higher Risk-factor score reflects *better* standing (higher IQ and SES, lower negative parental psychology), so it positively predicts achievement. The label "Risk" should therefore be read carefully.
+- **Residual variance of Achievement:** 30.7 (standardized .347), so the predictors explain about 65% of achievement variance (R-squared about .65).
+- **Covariance between Adjustment and Risk:** 32.1 (correlation .47), moderate and positive.
+- **Overall fit:** identical to the measurement model (chi-square about 149 on 24 df, CFI .951, TLI .927, RMSEA .102, SRMR .041).
+
+**Measurement vs. structural relationships.** The `=~` lines are measurement relationships (factors to indicators).
+The `achieve ~ adjust + risk` line is the structural relationship (latent to latent).
+The structural part here is just-identified, which is why the fit of the structural model equals the fit of the three-factor CFA: all fit problems come from the measurement model.
+
+## Direct Effects
+
+In Model 6A both Adjustment and Risk have *direct* effects on Achievement.
+The standardized direct effects are about .37 (Adjustment) and .56 (Risk), so Risk is the theoretically and practically stronger predictor.
+
+## Indirect Effects
+
+**Model 6B** has two endogenous latent variables: Risk predicts Adjustment, and both predict Achievement.
+
+```{r}
+#| label: structural-6b
+
+# Step 1: write the model syntax, labelling paths so an indirect effect can be defined
+m6b <- '
+  # Measurement model
+  adjust  =~ motiv + harm + stabi
+  risk    =~ verbal + ses + ppsych
+  achieve =~ read + arith + spell
+
+  # Structural model with labelled paths
+  adjust  ~ a * risk
+  achieve ~ b * adjust + c * risk
+
+  # Defined parameters
+  indirect := a * b
+  total    := c + (a * b)
+'
+
+# Step 2: estimate the model
+fit6b <- sem(m6b, data = dat)
+
+# Step 3: view the results
+summary(fit6b, fit.measures = TRUE, standardized = TRUE)
+```
+
+```{r}
+#| label: structural-6b-effects
+
+# Step 4: pull out just the structural paths and defined effects
+param_table <- parameterEstimates(fit6b, standardized = TRUE)
+param_rows  <- param_table[param_table[["op"]] %in% c("~", ":="), ]
+param_rows
+```
+
+```{dot}
+//| label: fig-diagram-6b
+//| fig-cap: "Structural regression with two endogenous latent variables (Model 6B)"
+digraph sem6b {
+  rankdir=LR;
+  node [shape=ellipse, fontname="Helvetica", fontsize=11];
+  risk [label="Risk (exogenous)"];
+  adjust [label="Adjustment (endogenous)"];
+  achieve [label="Achievement (endogenous)"];
+  risk -> adjust [label="Γ", color=blue];
+  risk -> achieve [label="Γ", color=blue];
+  adjust -> achieve [label="B", color=red];
+}
+```
+
+**Γ versus B.** Γ holds paths from exogenous latent variables to endogenous latent variables (Risk to Adjustment, Risk to Achievement).
+B holds paths among endogenous latent variables (Adjustment to Achievement).
+
+**Indirect relationship.** Risk affects Achievement directly (0.724) and also *indirectly* through Adjustment (0.599 x 0.375, about 0.225 unstandardized; about .47 x .37 = .175 standardized).
+The total effect is the direct plus the indirect effect (about 0.95 unstandardized).
+Model 6B has exactly the same fit as Model 6A (chi-square 148.982, df = 24), because both are just-identified at the structural level; it is *theory*, not fit, that distinguishes them.
+
+## Model Interpretation
+
+Students with better adjustment and a more favorable background (higher Risk-factor score) have higher achievement, with the background factor being the stronger predictor.
+Adjustment partly carries the effect of background on achievement.
+The weak point of the model is its absolute fit (RMSEA about .10), so conclusions should be made cautiously.
+
+**Model 6C (optional):** an observed endogenous variable predicted by latent factors.
+
+```{r}
+#| label: structural-6c
+
+# Step 1: write the model syntax
+m6c <- '
+  adjust =~ motiv + harm + stabi
+  risk   =~ verbal + ses + ppsych
+
+  adjust ~ risk
+  read   ~ adjust + risk
+'
+
+# Step 2: estimate the model
+fit6c <- sem(m6c, data = dat)
+
+# Step 3: view the results
+summary(fit6c, fit.measures = TRUE, standardized = TRUE)
+```
+
+lavaan lets an observed variable be predicted by latent variables because it uses all-y LISREL notation.
+In strict LISREL, Γ and B only link latent variables, so `read` would have to be turned into a single-indicator factor with its loading fixed to 1 and its residual variance fixed to 0 (this requires `optim.method = "BFGS"` to converge).
+The results are essentially the same as the direct specification.
+
+# Practice Questions and Answers
+
+## Questions from the seminar
+
+**True or False. Running `cov()` gives the population variance-covariance matrix Σ.** False.
+Running it on a sample gives S, an estimate of Σ.
+
+**True or False. Σ-hat means it is an estimate of the population variance-covariance matrix.** True.
+The hat indicates an estimate.
+
+**True or False. Σ(θ) is the variance-covariance matrix reproduced from model parameters.** True.
+The goal of SEM is to reproduce Σ with Σ(θ).
+
+**True or False. If an observed x-variable is predicted by an endogenous factor, it is an x-side indicator.** False.
+It is a y-side indicator and should be relabeled y.
+
+**True or False. Because an x-variable is predicted by a factor, it is a dependent variable and should be relabeled y.** False.
+Both x-side and y-side indicators are dependent on their factor; x-side or y-side depends on whether the factor is exogenous or endogenous.
+
+**True or False. In Model 1A there is one endogenous outcome and one exogenous predictor.** True.
+
+**True or False. The vector dimension in Model 1A means I have one observation.** False.
+It means one endogenous variable measured on n students.
+
+**Exercise: Why is the intercept of `motiv` zero, and what parameter is not shown by default?** The researcher centered all variables at zero.
+The variance of the exogenous variable is implicitly estimated but not shown unless written explicitly (`motiv ~~ motiv`).
+
+**Exercise: Run the simple regression without `1+`.** The number of free parameters decreases by one (one fewer intercept), but df remains 0 because the known values change by the same amount.
+Linear regression models are always saturated.
+
+**True or False. `lm()` uses least squares and lavaan uses maximum likelihood.** True (by default).
+
+**True or False. OLS and ML give equivalent regression coefficients but different residual variances.** True.
+
+**True or False. In Model 2, the number of regression coefficients would not change if I increased the sample size.** True.
+The number of paths depends on the number of predictors, not on n.
+
+**Exercise: Re-run Model 2 without `ppsych ~~ motiv`.** The df is still 0 and the coefficients do not change, because lavaan estimates exogenous covariances by default.
+
+**True or False. The size of the residual vector depends on the number of observations.** False.
+It depends on the number of endogenous variables.
+
+**True or False. In multivariate regression, lavaan is equivalent to running separate regressions.** False, because lavaan correlates endogenous residuals by default.
+Fix the covariance to zero (`read ~~ 0*arith`) to make it equivalent.
+
+**True or False. The residual variance differs in 3D vs. 3B/3C because of ML vs. least squares.** True.
+
+**True or False. `.arith` in Model 3D is the variance of arithmetic.** False.
+It is the *residual* variance (63.872, versus 64.128 from `lm()`).
+
+**True or False. Over-identified models are good because they have extra degrees of freedom.** True.
+They are the only models whose fit can be assessed.
+
+**True or False. Linear and multiple regression models are saturated.** True (df = 0).
+
+**Quiz: Why is df zero in simple regression?** There are three known values (two variances, one covariance) and three free parameters (slope, predictor variance, residual variance), so df = 3 - 3 = 0.
+
+**Challenge: Why are there five free parameters in `m1b`?** Slope, residual variance, intercept of `read`, plus the implicitly estimated variance and mean of `motiv`.
+
+**True or False. Each modification index tests one parameter at a time.** True (1 df chi-square difference).
+
+**True or False. You should always use modification indices to improve fit.** False.
+Changes must be theoretically justified; otherwise they capitalize on chance and risk non-replication.
+
+**True or False. Two saturated models must have the same estimated parameters.** False.
+Many different specifications can be saturated.
+
+**Quiz: Why is there no modification index left in `fit4b`?** Because the model is saturated (df = 0), so no fixed parameters remain to be freed.
+The MI (4.847) approximates the actual chi-square change (4.870).
+
+**True or False. A larger model chi-square means a larger residual covariance.** True.
+Chi-square reflects the discrepancy between S and Σ(θ).
+
+**Quiz: With 20 df, what range of chi-square satisfies a relative chi-square of no more than 2?** Between 20 (perfect) and 40.
+
+**True or False. Endogenous latent variables have right-pointing arrows to their indicators (LISREL).** True.
+
+**True or False. Factors (ξ) have no residual covariances, but x-side indicators do.** True.
+The latent exogenous variables have no residuals, while their indicators have unexplained variance.
+
+**True or False. In Model 6A, Β = 0 means there are no structural paths.** False.
+It means endogenous variables do not predict each other; Γ still defines the structural paths.
+
+**True or False. The diagonal of B is always zero.** True.
+A variable cannot predict itself.
+
+**True or False. lavaan allows paths from latent exogenous variables to observed endogenous variables.** True.
+
+**True or False. In LISREL, a latent-to-observed relationship can appear in both the measurement and structural models.** False.
+Only the measurement model.
+
+**True or False. Multivariate regression requires more than one exogenous predictor.** False.
+It requires more than one *endogenous* variable.
+
+**True or False. Structural regression models paths only among latent variables.** True (in LISREL).
+
+## Questions from the assignment
+
+**What is structural equation modeling?** A framework that combines measurement models (latent variables measured by indicators) and structural models (regression paths among variables) to explain the covariance structure of the data.
+
+**Which models are special cases of SEM?** Simple, multiple, and multivariate regression; path analysis; CFA; and structural regression.
+
+**Observed vs. latent variable?** An observed variable is in the dataset (`motiv`); a latent variable is constructed from indicators (`adjust`).
+
+**Exogenous vs. endogenous variable?** Exogenous variables are predictors with no arrows into them from other model variables; endogenous variables have at least one arrow pointing at them.
+
+**Measurement vs. structural model?** Measurement links indicators to factors (`=~`); structural links variables to each other with regressions (`~`).
+
+**What do `~`, `=~`, and `~~` mean?** `~` is regression; `=~` defines a latent variable by indicators; `~~` is a variance or covariance.
+
+**Regression path vs. factor loading?** A regression path is a directed effect of one variable on another variable in the structural model; a loading is the effect of a factor on one of its indicators in the measurement model.
+
+**Sample vs. model-implied covariance matrix?** S is computed from the data; Σ(θ) is reproduced from the model's parameters.
+Fit is judged by how close they are.
+
+**Why does `cov()` produce a sample rather than a population matrix?** Because it is computed from a sample of 500 students and only estimates the unknown population matrix.
+
+**Multiple vs. multivariate regression?** Multiple regression has one outcome with several predictors; multivariate regression has several outcomes estimated simultaneously.
+
+**Why are some models saturated? What does df = 0 mean? What does negative df mean?** A model is saturated when every unique variance and covariance is estimated, so it reproduces the data exactly and its fit cannot be tested (df = 0).
+Negative df means more free parameters than known values (under-identified), so the model cannot be estimated uniquely.
+
+**Γ vs. B?** Γ: exogenous to endogenous latent paths.
+B: paths among endogenous latent variables.
+
+**What is a modification index and why not follow it automatically?** A 1-df estimate of the chi-square drop if one fixed parameter were freed.
+Following it blindly capitalizes on chance, ignores theory, and risks overfitting and non-replication.
+
+**Direct vs. indirect effect?** A direct effect goes straight from predictor to outcome; an indirect effect goes through a mediating variable (Risk to Adjustment to Achievement, computed as the product of the two paths).
+
+**Which structural paths are theoretically most important?** Risk to Achievement (strongest, standardized .56) and Adjustment to Achievement (.37), plus Risk to Adjustment (.47) in the model with an indirect pathway.
+
+**How should measurement model fit be evaluated?** Look at chi-square, CFI, TLI, RMSEA, and SRMR together, plus the size and significance of loadings and residual variances.
+Here the fit is adequate (CFI .951, SRMR .041) but RMSEA (.102) is high.
+
+**How should structural model fit be evaluated?** Same indices, but remember the structural part is just-identified in 6A and 6B, so the fit reflects the measurement model.
+Evaluate the paths' sizes, signs, significance, and R-squared (about .65 for Achievement).
+
+**What conclusions can be drawn from the standardized estimates?** Indicators load strongly on their factors; Risk has a larger standardized effect on Achievement (.56) than Adjustment (.37); Adjustment and Risk are moderately correlated (.47).
+
+**Limitations?** Cross-sectional, observational data (no causal proof); borderline RMSEA; the "Risk" factor is scaled in a confusing direction; assumptions of continuous, normally distributed variables; one sample with no replication; equivalent models can fit equally well.
+
+# Summary of Important Lessons
+
+1.  SEM is one framework containing regression, path analysis, CFA, and structural regression.
+2.  S estimates Σ, and a model is judged by how well Σ(θ) reproduces S.
+3.  Known values are p(p + 1)/2; df = known values - free parameters. Fit can only be tested when df \> 0.
+4.  lavaan correlates endogenous residuals by default in multivariate regression, which is why it can differ from separate `lm()` models.
+5.  lm() uses least squares and lavaan uses maximum likelihood: same coefficients, slightly different residual variances.
+6.  Evaluate fit with chi-square, CFI, TLI, RMSEA, and SRMR together, never one alone.
+7.  Modification indices are diagnostics, not instructions; theory must come first.
+8.  The measurement model links indicators to factors, and the structural model links factors to each other (Γ for exogenous to endogenous, B among endogenous).
+9.  Indirect effects are products of paths, and total effects are direct plus indirect.
+10. Reproducible Quarto reports make the full workflow transparent.
+
+# References
+
+UCLA Statistical Methods and Data Analytics.
+n.d.
+"Introduction to Structural Equation Modeling (SEM) in R with lavaan." Accessed October 4, 2026.
+https://stats.oarc.ucla.edu/r/seminars/rsem/.
+
+Jöreskog, Karl G., Ulf H. Olsson, and Fan Y. Wallentin.
+2016.
+*Multivariate Analysis with LISREL*.
+Basel, Switzerland: Springer.
+
+Kline, Rex B.
+2016.
+*Principles and Practice of Structural Equation Modeling*.
+4th ed.
+New York: Guilford Press.
+
+Rosseel, Yves.
+2012.
+"lavaan: An R Package for Structural Equation Modeling." *Journal of Statistical Software* 48 (2): 1-36.
+
+# Appendix: Publication Links
+
+- [GitHub Repository](PASTE%20YOUR%20GITHUB%20REPOSITORY%20LINK%20HERE)
+- [GitHub Pages Website](PASTE%20YOUR%20GITHUB%20PAGES%20LINK%20HERE)
